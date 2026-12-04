@@ -14,6 +14,8 @@ class Store:
     def __init__(self):
         self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # 活动事务状态 (db, 当前模块, 当前模块快照, 全模块快照缓存, 已触碰模块)；
+        # 放在 ContextVar 里，保证并发线程与嵌套调用各自隔离。
         self.active = ContextVar("workbench_transaction", default=None)
         with closing(self.connect()) as db, db:
             db.execute(
@@ -35,13 +37,19 @@ class Store:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            # 同一事务内各模块始终返回同一份可变快照，跨模块追加/改写字段不会落到一次性副本。
+            snapshots = {module: records}
+            touched = {module}
+            token = self.active.set((db, module, records, snapshots, touched))
             try:
                 yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
+                # 同一事务内可能跨模块改写（如租约登记时写待分流回执），
+                # 凡在本事务中取到可变快照的模块都按同一份对象落库。
+                for name in touched:
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(snapshots[name], ensure_ascii=False), name),
+                    )
             finally:
                 self.active.reset(token)
 
@@ -58,8 +66,15 @@ class Store:
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            db, current, records, snapshots, touched = active
+            if module == current:
+                return records
+            snapshot = snapshots.get(module)
+            if snapshot is None:
+                snapshot = self.read(db, module)
+                snapshots[module] = snapshot
+            touched.add(module)
+            return snapshot
         with closing(self.connect()) as db:
             return self.read(db, module)
 

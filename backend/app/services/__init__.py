@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from app.services.base import BaseModuleService
 from app.services.endpoint import EndpointService
+from app.services.dispatch import DispatchService
 from app.services.lease import LeaseService
 from app.services.callback import CallbackService
 from app.services.timeout import TimeoutService
@@ -25,6 +26,7 @@ from app.services.circuit import CircuitService
 
 SERVICES: dict[str, BaseModuleService] = {
     "endpoint": EndpointService(),
+    "dispatch": DispatchService(),
     "lease": LeaseService(),
     "callback": CallbackService(),
     "timeout": TimeoutService(),
